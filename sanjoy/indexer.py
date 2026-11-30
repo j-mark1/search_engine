@@ -4,11 +4,12 @@ import json
 import math
 import sys
 import time
+from collections import Counter
 from multiprocessing import Pool
 from pathlib import Path
 from urllib.parse import urldefrag
 
-from tokenizer import weighted_term_counts
+from tokenizer import field_weights, make_soup, tokenize_text
 
 INDEX_DIR = Path(__file__).parent / "index"
 DOCS_PER_PARTIAL = 10_000
@@ -20,7 +21,11 @@ def parse_page(path):
         url = urldefrag(page["url"])[0]
         if any(char in url for char in "\t\r\n"):
             return url, {}
-        return url, dict(weighted_term_counts(page["content"]))
+        soup = make_soup(page["content"])
+        words = tokenize_text(soup.get_text(" "))
+        boosts = field_weights(soup)
+        postings = {term: f"{tf}:{boosts.get(term, 0)}" for term, tf in Counter(words).items()}
+        return url, postings
     except (OSError, ValueError, KeyError, TypeError, RecursionError, AssertionError) as error:
         print(f"  skipped {path.name}: {error!r}", file=sys.stderr)
         return str(path), {}
@@ -29,30 +34,28 @@ def write_partial(index, number):
     path = INDEX_DIR / f"partial_{number}.txt"
     with open(path, "w", encoding="utf-8") as out:
         for term in sorted(index):
-            postings = " ".join(f"{doc}:{count}" for doc, count in index[term])
-            out.write(f"{term}\t{postings}\n")
+            out.write(f"{term}\t{' '.join(index[term])}\n")
     print(f"  wrote {path.name} ({len(index):,} terms)")
     return path
 
 def build_partials(files):
-    index = {}
-    partials = []
+    index, partials = {}, []
     seen_urls = set()
     doc_id = 0
     with Pool() as pool, open(INDEX_DIR / "docs.tsv", "w", encoding="utf-8") as docs_out:
-        for url, counts in pool.imap(parse_page, files, chunksize=32):
-            if url in seen_urls or not counts:
+        for url, postings in pool.imap(parse_page, files, chunksize=16):
+            if url in seen_urls or not postings:
                 continue
             seen_urls.add(url)
             docs_out.write(f"{doc_id}\t{url}\n")
-            for term, count in counts.items():
-                index.setdefault(term, []).append((doc_id, count))
+            for term, posting in postings.items():
+                index.setdefault(term, []).append(f"{doc_id}:{posting}")
             doc_id += 1
             if doc_id % DOCS_PER_PARTIAL == 0:
                 partials.append(write_partial(index, len(partials)))
                 index = {}
-    if index:
-        partials.append(write_partial(index, len(partials)))
+    partials.append(write_partial(index, len(partials)))
+
     return partials, doc_id
 
 def term_of(line):
@@ -60,23 +63,23 @@ def term_of(line):
 
 def merge_partials(partials, num_docs):
     handles = [open(path, encoding="utf-8") for path in partials]
-    merged_lines = heapq.merge(*handles, key=term_of)
     squared_lengths = [0.0] * num_docs
     num_terms = 0
     with open(INDEX_DIR / "postings.txt", "w", encoding="utf-8") as postings_out, open(INDEX_DIR / "lexicon.tsv", "w", encoding="utf-8") as lexicon_out:
-        for term, lines in itertools.groupby(merged_lines, key=term_of):
+        for term, lines in itertools.groupby(heapq.merge(*handles, key=term_of), key=term_of):
             postings = []
             for line in lines:
                 postings.extend(line.rstrip("\n").split("\t", 1)[1].split(" "))
             idf = math.log10(num_docs / len(postings))
             weighted = []
-            for posting in postings:
-                doc, count = posting.split(":")
-                weight = (1 + math.log10(int(count))) * idf
-                squared_lengths[int(doc)] += weight * weight
-                weighted.append(f"{doc}:{weight:.4f}")
             lexicon_out.write(f"{term}\t{len(postings)}\t{postings_out.tell()}\n")
-            postings_out.write(f"{term}\t{' '.join(weighted)}\n")
+            items = []
+            for posting in postings:
+                doc, tf, boost = posting.split(":")
+                weight = (1 + math.log10(int(tf))) * idf * (1 + float(boost))
+                squared_lengths[int(doc)] += weight * weight
+                items.append(f"{doc}:{weight:.4f}")
+            postings_out.write(f"{term}\t{' '.join(items)}\n")
             num_terms += 1
     for handle in handles:
         handle.close()

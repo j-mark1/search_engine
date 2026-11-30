@@ -76,6 +76,7 @@ class SearchEngine:
 
         # S = BETA * tfidf + (1 - BETA) * cos
         # tfidf is the dot product, scaled so the best page gets 1; cos divides it by the page length.
+        # The field weight P is already inside every stored weight, so it counts in both.
         best_dot = max(dots.values()) or 1.0
 
         def score(doc):
