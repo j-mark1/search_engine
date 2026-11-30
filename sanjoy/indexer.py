@@ -9,7 +9,7 @@ from multiprocessing import Pool
 from pathlib import Path
 from urllib.parse import urldefrag
 
-from tokenizer import field_weights, make_soup, tokenize_text
+from tokenizer import MAX_POSITION, field_weights, make_soup, tokenize_text
 
 INDEX_DIR = Path(__file__).parent / "index"
 DOCS_PER_PARTIAL = 10_000
@@ -24,7 +24,10 @@ def parse_page(path):
         soup = make_soup(page["content"])
         words = tokenize_text(soup.get_text(" "))
         boosts = field_weights(soup)
-        postings = {term: f"{tf}:{boosts.get(term, 0)}" for term, tf in Counter(words).items()}
+        positions = {word: [] for word in words}
+        for position, word in enumerate(words[:MAX_POSITION]):
+            positions[word].append(str(position))
+        postings = {term: f"{tf}:{boosts.get(term, 0)}:{','.join(positions[term])}" for term, tf in Counter(words).items()}
         return url, postings
     except (OSError, ValueError, KeyError, TypeError, RecursionError, AssertionError) as error:
         print(f"  skipped {path.name}: {error!r}", file=sys.stderr)
@@ -69,16 +72,15 @@ def merge_partials(partials, num_docs):
         for term, lines in itertools.groupby(heapq.merge(*handles, key=term_of), key=term_of):
             postings = []
             for line in lines:
-                postings.extend(line.rstrip("\n").split("\t", 1)[1].split(" "))
+                postings.extend(line.rstrip("\n").split("\t")[1].split(" "))
             idf = math.log10(num_docs / len(postings))
-            weighted = []
             lexicon_out.write(f"{term}\t{len(postings)}\t{postings_out.tell()}\n")
             items = []
             for posting in postings:
-                doc, tf, boost = posting.split(":")
+                doc, tf, boost, positions = posting.split(":")
                 weight = (1 + math.log10(int(tf))) * idf * (1 + float(boost))
                 squared_lengths[int(doc)] += weight * weight
-                items.append(f"{doc}:{weight:.4f}")
+                items.append(f"{doc}:{weight:.4f}:{positions}")
             postings_out.write(f"{term}\t{' '.join(items)}\n")
             num_terms += 1
     for handle in handles:

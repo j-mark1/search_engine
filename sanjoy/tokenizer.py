@@ -11,6 +11,8 @@ warnings.filterwarnings("ignore", category=MarkupResemblesLocatorWarning)
 TOKEN_PATTERN = re.compile(r"[a-z0-9]+")
 # P(t, D) in the scoring formula so the boost a word gets for being in an important tag
 FIELD_WEIGHTS = {"title": 1.0, "h1": 0.75, "h2": 0.5, "h3": 0.5, "b": 0.25, "strong": 0.25}
+# every word is indexed and counted - only the first 20,000 words of a page get a pos
+MAX_POSITION = 20_000
 _stemmer = PorterStemmer()
 
 @lru_cache(maxsize=50_000)

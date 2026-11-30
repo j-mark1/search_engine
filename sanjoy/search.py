@@ -3,6 +3,7 @@ import math
 import sys
 import time
 from bisect import bisect_right
+from collections import Counter
 from itertools import islice
 from pathlib import Path
 
@@ -12,6 +13,7 @@ INDEX_DIR = Path(__file__).parent / "index"
 RESULTS_TO_SHOW = 5
 SAMPLE_EVERY = 100 # one lexicon term kept in memory out of every 100 (memory is minimal with almost instant lookup @ 100)
 COVERAGE_TIERS = (0.75, 0.4, 0.0) #share of the query's total idf that a page contains
+CONTENDERS = 1000 # best pages get more expensive phrase check
 BETA = 0.3 # tf-idf without length normalization vs. cosine
 
 class SearchEngine:
@@ -48,9 +50,22 @@ class SearchEngine:
         line = self.postings_file.readline().decode()
         postings = {}
         for item in line.split("\t")[1].rstrip().split(" "):
-            doc, weight = item.split(":")
-            postings[int(doc)] = float(weight)
+            doc, weight, positions = item.split(":")
+            postings[int(doc)] = float(weight), positions
         return postings
+
+    # how much of the query appears in the same order and at the same distances.
+    # 0 = no two words line up, 1 = the whole phrase
+    def phrase_weight(self, doc, query_terms, postings):
+        if len(query_terms) == 1:
+            return 0.0
+        starts = Counter()
+        for slot, term in enumerate(query_terms):
+            text = postings.get(term, {}).get(doc, (0, ""))[1]
+            if text:
+                starts.update(int(position) - slot for position in text.split(","))
+        return max(max(starts.values(), default=0) - 1, 0) / (len(query_terms) - 1)
+
 
     def search(self, query):
         query_terms = tokenize_text(query)
@@ -70,19 +85,19 @@ class SearchEngine:
         dots, coverage = {}, {}
         for term, pages in postings.items():
             query_weight = query_weights[term] / query_length
-            for doc, weight in pages.items():
+            for doc, (weight,_) in pages.items():
                 dots[doc] = dots.get(doc, 0.0) + weight * query_weight
                 coverage[doc] = coverage.get(doc, 0.0) + idf[term]
 
-        # S = BETA * tfidf + (1 - BETA) * cos
+        # S = [BETA * tfidf + (1 - BETA) * cos] * (1 + phrase)
         # tfidf is the dot product, scaled so the best page gets 1; cos divides it by the page length.
         # The field weight P is already inside every stored weight, so it counts in both.
         best_dot = max(dots.values()) or 1.0
 
-        def score(doc):
+        def score(doc, phrase=0.0):
             tfidf = dots[doc] / best_dot
             cosine = dots[doc] / self.lengths[doc]
-            return BETA * tfidf + (1 - BETA) * cosine
+            return (BETA * tfidf + (1 - BETA) * cosine) * (1 + phrase)
 
         # Soft conjunction so that pages covering most of the query come first. A lower tier is used only
         # to fill up the results. Coverage is measured in idf, so missing "of" costs almost nothing.
@@ -90,7 +105,8 @@ class SearchEngine:
         results = {}
         for level in COVERAGE_TIERS:
             tier = [doc for doc in dots if doc not in results and coverage[doc] >= level * total_idf]
-            finals = {doc: score(doc) for doc in tier}
+            contenders = heapq.nlargest(CONTENDERS, tier, key=score)
+            finals = {doc: score(doc, self.phrase_weight(doc, query_terms, postings)) for doc in contenders}
             for doc in heapq.nlargest(RESULTS_TO_SHOW - len(results), finals, key=finals.get):
                 results[doc] = finals[doc]
             if len(results) == RESULTS_TO_SHOW:
