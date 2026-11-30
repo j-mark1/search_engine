@@ -14,6 +14,7 @@ RESULTS_TO_SHOW = 5
 SAMPLE_EVERY = 100 # one lexicon term kept in memory out of every 100 (memory is minimal with almost instant lookup @ 100)
 COVERAGE_TIERS = (0.75, 0.4, 0.0) #share of the query's total idf that a page contains
 CONTENDERS = 1000 # best pages get more expensive phrase check
+ALPHA = 0.7 # query part of score v. PageRank part
 BETA = 0.3 # tf-idf without length normalization vs. cosine
 
 class SearchEngine:
@@ -27,12 +28,17 @@ class SearchEngine:
                 self.sample_terms.append(line.split(b"\t", 1)[0].decode())
                 self.sample_offsets.append(offset)
             offset += len(line)
-        self.urls, self.lengths = [], []
+        self.urls, self.lengths, ranks = [], [], []
         with open(INDEX_DIR / "docs.tsv", encoding="utf-8") as file:
             for line in file:
-                url, length = line.split("\t")
+                url, length, rank = line.split("\t")
                 self.urls.append(url)
                 self.lengths.append(float(length) or 1.0)
+                ranks.append(float(rank))
+        # PageRank very skewed so take the log and scale it into [0, 1]
+        lowest = min(ranks)
+        scale = math.log(max(ranks) / lowest) or 1.0
+        self.quality = [math.log(rank / lowest) / scale for rank in ranks]
         self.postings_file = open(INDEX_DIR / "postings.txt", "rb")
 
     def find_term(self, term):
@@ -91,7 +97,7 @@ class SearchEngine:
                 dots[doc] = dots.get(doc, 0.0) + weight * query_weight
                 coverage[doc] = coverage.get(doc, 0.0) + idf[term]
 
-        # S = [BETA * tfidf + (1 - BETA) * cos] * (1 + phrase)
+        # S = ALPHA * [BETA * tfidf + (1 - BETA) * cos] * (1 + phrase) + (1 - ALPHA) * g
         # tfidf is the dot product, scaled so the best page gets 1; cos divides it by the page length.
         # The field weight P is already inside every stored weight, so it counts in both.
         best_dot = max(dots.values()) or 1.0
@@ -99,7 +105,7 @@ class SearchEngine:
         def score(doc, phrase=0.0):
             tfidf = dots[doc] / best_dot
             cosine = dots[doc] / self.lengths[doc]
-            return (BETA * tfidf + (1 - BETA) * cosine) * (1 + phrase)
+            return ALPHA * (BETA * tfidf + (1 - BETA) * cosine) * (1 + phrase) + (1 - ALPHA) * self.quality[doc]
 
         # Soft conjunction so that pages covering most of the query come first. A lower tier is used only
         # to fill up the results. Coverage is measured in idf, so missing "of" costs almost nothing.

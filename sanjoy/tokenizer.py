@@ -2,7 +2,7 @@ import hashlib
 import re
 import warnings
 from functools import lru_cache
-from urllib.parse import urldefrag
+from urllib.parse import urldefrag, urljoin
 from bs4 import BeautifulSoup, MarkupResemblesLocatorWarning, XMLParsedAsHTMLWarning
 from nltk.stem import PorterStemmer
 
@@ -53,6 +53,17 @@ def clean_url(url):
 # Two spellings of one address (http/https, trailing slash) get the same key.
 def url_key(url):
     return re.sub("^https?://", "", clean_url(url)).rstrip("/")
+
+# key of the linked page: set of words in the link text
+def page_links(soup, url):
+    links = {}
+    for anchor in soup.find_all("a", href=True):
+        try:
+            target = url_key(urljoin(url, anchor["href"]))
+        except ValueError:  # malformed href, e.g. "http://["
+            continue
+        links.setdefault(target, set()).update(tokenize_text(anchor.get_text(" ")))
+    return links
 
 # Simhash so each distinct 3-word shingle votes +1/-1 on every bit of the fingerprint.
 def simhash(words):
