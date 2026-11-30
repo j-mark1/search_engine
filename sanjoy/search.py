@@ -51,27 +51,26 @@ class SearchEngine:
         return postings
 
     def search(self, query):
-        terms = list(dict.fromkeys(tokenize_text(query)))
-        entries = {term: self.find_term(term) for term in terms}
-        if not terms or None in entries.values():
+        query_terms = tokenize_text(query)
+        num_docs = len(self.urls)
+        idf, postings = {}, {}
+        for term in set(query_terms):
+            entry = self.find_term(term)
+            if entry is not None:
+                idf[term] = math.log10(num_docs / entry[0])
+                postings[term] = self.read_postings(entry[1])
+        if not postings:
             return 0, []
-        terms.sort(key=lambda term: entries[term][0])
 
-        scores = None
-        for term in terms:
-            df, offset = entries[term]
-            query_weight = math.log10(len(self.urls) / df)
-            postings = self.read_postings(offset)
-            if scores is None:
-                scores = {doc: weight * query_weight for doc, weight in postings.items()}
-            else:
-                scores = {doc: score + postings[doc] * query_weight for doc, score in scores.items() if doc in postings}
-            if not scores:
-                return 0, []
+        # add each term's contribution to one accumulator per page.
+        dots = {}
+        for term, pages in postings.items():
+            for doc, weight in pages.items():
+                dots[doc] = dots.get(doc, 0.0) + weight * idf[term]
 
-        cosine = {doc: score / self.lengths[doc] for doc, score in scores.items()}
+        cosine = {doc: dot / self.lengths[doc] for doc, dot in dots.items()}
         best = heapq.nlargest(RESULTS_TO_SHOW, cosine.items(), key=lambda item: item[1])
-        return len(cosine), [(self.urls[doc], score) for doc, score in best]
+        return len(dots), [(self.urls[doc], score) for doc, score in best]
 
 def main():
     if not (INDEX_DIR / "lexicon.tsv").exists():
@@ -89,7 +88,7 @@ def main():
         start = time.perf_counter()
         matches, results = engine.search(query)
         elapsed_ms = (time.perf_counter() - start) * 1000
-        print(f"{matches:,} pages contain all terms ({elapsed_ms:.0f} ms)")
+        print(f"{matches:,} pages contain a query word ({elapsed_ms:.0f} ms)")
         for rank, (url, score) in enumerate(results, 1):
             print(f"  {rank}. {url}   (score {score:.2f})")
         print()
