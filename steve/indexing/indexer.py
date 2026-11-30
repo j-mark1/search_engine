@@ -6,6 +6,10 @@ import json
 import math
 import psutil
 import sys
+from sortedcontainers import SortedList
+
+stems = {}
+stemmer = PorterStemmer()
 
 # Tracks and estimates the usage of memory to adjust to different machine requirements. 
 class MemoryUsage():
@@ -84,20 +88,23 @@ class ReverseIndexer:
 
                 with open(file, 'r', encoding='utf-8') as file:
                     data = json.load(file)
-                    tokens, positions = tokenize(data["content"]) # returns Counter containing tokens and count
-                    total_freq = tokens.total()
-
-                    document_tokens = remove_stopwords(tokens)
+                    document_tokens, positions, important_stemmed_tokens = tokenize(data["content"]) # returns Counter containing tokens and count, and map of positions
+                    total_freq = document_tokens.total()
 
                     # Store tokens and related term information in memory until memory threshold is passed.
                     for token in document_tokens:
                         if token not in self.all_words:
                             self.all_words[token] = []
 
-                        posting = f"{doc_id}:{document_tokens[token]}:{round(document_tokens[token]/total_freq, 4)}:{positions[token]}"
+                        if token in important_stemmed_tokens:
+                            # Multiply by importance boost
+                            posting = f"{doc_id}:{(1 + math.log(document_tokens[token])) * 2.5}:{positions[token]}"
+                        else:
+                            # No importance boost
+                            posting = f"{doc_id}:{1 + math.log(document_tokens[token])}:{positions[token]}"
                         memory.set_prev_index_size(self.all_words)
 
-                        # Format: word|doc_id:frequency:term_ratio:positions, ...
+                        # Format: word|doc_id:frequency:term_ratio:positions:important_bool, ...
                         self.all_words[token].append(posting)
                         memory.update_memory_usage(self.all_words, token, posting)
 
@@ -162,6 +169,8 @@ class ReverseIndexer:
                         word_finder[current_term] = offset
 
                         # 2. Write the combined term and postings
+                        current_postings.sort(key=lambda p: float(p.split(":", 2)[1]), reverse=True)
+
                         out_file.write(f"{current_term}|{';'.join(current_postings)}\n")
                     
                     # Reset tracking for new word
@@ -177,6 +186,7 @@ class ReverseIndexer:
 
                 offset = out_file.tell()
                 word_finder[current_term] = offset
+                current_postings.sort(key=lambda p: float(p.split(":", 2)[1]), reverse=True)
                 out_file.write(f"{current_term}|{';'.join(current_postings)}\n")
                 
         # Close all block file handles
@@ -189,6 +199,9 @@ class ReverseIndexer:
         # Clean query
         word = re.sub(r"[^a-z0-9]", "", word.lower())
 
+        # Stem query
+        word = stemmer.stem(word)
+
         # Word does not exist in any document
         if word not in self.word_finder:
             return []
@@ -198,22 +211,24 @@ class ReverseIndexer:
 
         line = self.words_index.readline()
 
-        # Format: word|doc_id:frequency:term_ratio:positions; ...
+        # Format: word|doc_id:frequency:positions;important_bool ...
         postings = line.split("|")[1]
         posting_list = postings.split(";")
         
         return posting_list
     
     def _get_posting_info(self, posting_list):
-        for posting in posting_list:
+        # Get only top 700 postings since they have already been presorted by sublinear tf * importance.
+        # Thus, these are the most relevant pages based on the query term alone. Multiply by idf for uniqueness across all documents.
+        # Later ones are likely to have very low tf's and importance.
+        for posting in posting_list[:700]:
             split_posting = posting.split(":")
             doc_id = split_posting[0]
-            frequency = int(split_posting[1])
-            # tf_ratio = float(split_posting[2])
-            positions = list(map(int, split_posting[3].split(",")))
+            tf = float(split_posting[1])
+            positions = list(map(int, split_posting[2].split(",")))
             
-            # Format: related_docs = {docID: [log tf ratio, [positions,...]]}
-            info = [1 + math.log(frequency), positions]
+            # Format: related_docs = {docID: [log tf ratio * importance boost, [positions,...]]}
+            info = [tf, positions]
             yield doc_id, info
 
     def query(self, query, number_of_results):
@@ -222,10 +237,8 @@ class ReverseIndexer:
         self.doc_index = open(f"{self.output_path}/document_ids.index", "r", encoding="utf-8")
 
         scores = {}
-        words = query.lower().split()
+        words = query.split()
 
-        prev_related_doc_ids = None
-        related_doc_ids = None
         positions = {}
 
         for i, word in enumerate(words):        
@@ -233,6 +246,8 @@ class ReverseIndexer:
             idf = math.log(self.doc_count / (1 + len(posting_list)))
 
             for doc_id, info in self._get_posting_info(posting_list):
+                if doc_id == "16158":
+                    print(word)
                 positional_score = 0
 
                 # Progressively check that the words appear next to each other in the same docs.
@@ -270,20 +285,21 @@ class ReverseIndexer:
                 positions[doc_id] = info[1]
 
                 if doc_id not in scores:
-                    scores[doc_id] = {"tfidf": (info[0] * idf)  * (1 + positional_score)}
+                    scores[doc_id] = (info[0] * idf)  * (1 + positional_score)
                 else:
-                    scores[doc_id]["tfidf"] += info[0] * idf + positional_score
+                    scores[doc_id] += info[0] * idf * (1 + positional_score)
             
         # Retrieve the top n results as dicts in descending order
-        results = dict(heapq.nlargest(number_of_results, scores.items(), key=lambda x: x[1]["tfidf"]))
+        top_scored = dict(heapq.nlargest(number_of_results, scores.items(), key=lambda x: x[1]))
+        results = {}
 
         # Access disk to retrieve the urls of only the top results
-        for doc_id, _ in results.items():
+        for doc_id, score in top_scored.items():
             d_offset = self.doc_finder[doc_id]
             self.doc_index.seek(d_offset)
             # Format: docId | url
             line = self.doc_index.readline()
-            results[doc_id]["file"] = line.split("|")[1]
+            results[doc_id] = {"tfidf": score, "file": line.split("|")[1]}
 
         self.words_index.close()
         self.doc_index.close()

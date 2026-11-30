@@ -3,3 +3,5 @@ collections
 Flask
 psutil
 sys
+nltk
+sortedcontainers
