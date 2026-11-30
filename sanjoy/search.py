@@ -11,6 +11,8 @@ from tokenizer import tokenize_text
 INDEX_DIR = Path(__file__).parent / "index"
 RESULTS_TO_SHOW = 5
 SAMPLE_EVERY = 100 # one lexicon term kept in memory out of every 100 (memory is minimal with almost instant lookup @ 100)
+COVERAGE_TIERS = (0.75, 0.4, 0.0) #share of the query's total idf that a page contains
+BETA = 0.3 # tf-idf without length normalization vs. cosine
 
 class SearchEngine:
     def __init__(self):
@@ -65,15 +67,34 @@ class SearchEngine:
         # add each term's contribution to one accumulator per page.
         query_weights = {term: (1 + math.log10(query_terms.count(term))) * idf[term] for term in postings}
         query_length = math.sqrt(sum(weight * weight for weight in query_weights.values())) or 1.0
-        dots = {}
+        dots, coverage = {}, {}
         for term, pages in postings.items():
             query_weight = query_weights[term] / query_length
             for doc, weight in pages.items():
                 dots[doc] = dots.get(doc, 0.0) + weight * query_weight
+                coverage[doc] = coverage.get(doc, 0.0) + idf[term]
 
-        cosine = {doc: dot / self.lengths[doc] for doc, dot in dots.items()}
-        best = heapq.nlargest(RESULTS_TO_SHOW, cosine.items(), key=lambda item: item[1])
-        return len(dots), [(self.urls[doc], score) for doc, score in best]
+        # S = BETA * tfidf + (1 - BETA) * cos
+        # tfidf is the dot product, scaled so the best page gets 1; cos divides it by the page length.
+        best_dot = max(dots.values()) or 1.0
+
+        def score(doc):
+            tfidf = dots[doc] / best_dot
+            cosine = dots[doc] / self.lengths[doc]
+            return BETA * tfidf + (1 - BETA) * cosine
+
+        # Soft conjunction so that pages covering most of the query come first. A lower tier is used only
+        # to fill up the results. Coverage is measured in idf, so missing "of" costs almost nothing.
+        total_idf = sum(idf.values())
+        results = {}
+        for level in COVERAGE_TIERS:
+            tier = [doc for doc in dots if doc not in results and coverage[doc] >= level * total_idf]
+            finals = {doc: score(doc) for doc in tier}
+            for doc in heapq.nlargest(RESULTS_TO_SHOW - len(results), finals, key=finals.get):
+                results[doc] = finals[doc]
+            if len(results) == RESULTS_TO_SHOW:
+                break
+        return len(dots), [(self.urls[doc], value) for doc, value in results.items()]
 
 def main():
     if not (INDEX_DIR / "lexicon.tsv").exists():
