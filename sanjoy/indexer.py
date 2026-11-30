@@ -12,7 +12,9 @@ from urllib.parse import urldefrag
 from tokenizer import MAX_POSITION, field_weights, make_soup, tokenize_text
 
 INDEX_DIR = Path(__file__).parent / "index"
-DOCS_PER_PARTIAL = 10_000
+POSTINGS_PER_PARTIAL = 250_000  # offload the in-memory index to disk after this many postings
+WORKERS = 4
+BATCH_SIZE = 200  # parse in small batches, so finished pages do not pile up in memory
 
 def parse_page(path):
     try:
@@ -29,8 +31,8 @@ def parse_page(path):
             positions[word].append(str(position))
         postings = {term: f"{tf}:{boosts.get(term, 0)}:{','.join(positions[term])}" for term, tf in Counter(words).items()}
         return url, postings
-    except (OSError, ValueError, KeyError, TypeError, RecursionError, AssertionError) as error:
-        print(f"  skipped {path.name}: {error!r}", file=sys.stderr)
+    except Exception as error:  # one broken page shouldn't stop the whole build
+        print(f"  skipped {path.name}: {error!r:.200}", file=sys.stderr)
         return str(path), {}
 
 def write_partial(index, number):
@@ -41,12 +43,15 @@ def write_partial(index, number):
     print(f"  wrote {path.name} ({len(index):,} terms)")
     return path
 
+# Pass 1: parse every page, offloading the in-memory index to disk every POSTINGS_PER_PARTIAL postings.
 def build_partials(files):
-    index, partials = {}, []
+    index, partials, num_postings = {}, [], 0
     seen_urls = set()
     doc_id = 0
-    with Pool() as pool, open(INDEX_DIR / "docs.tsv", "w", encoding="utf-8") as docs_out:
-        for url, postings in pool.imap(parse_page, files, chunksize=16):
+    with Pool(WORKERS) as pool, open(INDEX_DIR / "docs.tsv", "w", encoding="utf-8") as docs_out:
+        batches = (files[start:start + BATCH_SIZE] for start in range(0, len(files), BATCH_SIZE))
+        pages = (page for batch in batches for page in pool.imap(parse_page, batch))
+        for url, postings in pages:
             if url in seen_urls or not postings:
                 continue
             seen_urls.add(url)
@@ -54,9 +59,10 @@ def build_partials(files):
             for term, posting in postings.items():
                 index.setdefault(term, []).append(f"{doc_id}:{posting}")
             doc_id += 1
-            if doc_id % DOCS_PER_PARTIAL == 0:
+            num_postings += len(postings)
+            if num_postings >= POSTINGS_PER_PARTIAL:
                 partials.append(write_partial(index, len(partials)))
-                index = {}
+                index, num_postings = {}, 0
     partials.append(write_partial(index, len(partials)))
 
     return partials, doc_id
@@ -94,8 +100,12 @@ def merge_partials(partials, num_docs):
 def main():
     if len(sys.argv) != 2:
         sys.exit("usage: python indexer.py /path/to/DEV")
-    INDEX_DIR.mkdir(exist_ok=True)
+
+    #a mistyped path stops before touching my index
     files = sorted(Path(sys.argv[1]).rglob("*.json"))
+    if not files:
+        sys.exit(f"no .json files found in {sys.argv[1]}")
+    INDEX_DIR.mkdir(exist_ok=True)
     print(f"Indexing {len(files):,} files...")
     start = time.time()
 
