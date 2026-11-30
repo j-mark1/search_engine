@@ -1,0 +1,61 @@
+TEST QUERIES
+"Before" refers to Sanjoy Milestone 2 engine.
+
+**Wrong pages first: tiny, technical or unimportant pages**
+    ISSUE: Cosine divides by page length, so nearly empty pages won (informatics and wics: xmlrpc.php
+    first; machine learning: data folders; pintos: a template file).
+    FIX: Mix cosine with plain tf-idf, add PageRank, and index the words of every link for the page it
+    points to. Main pages now rank at or near the top (www.informatics.uci.edu, cml.ics.uci.edu and
+    www.ics.uci.edu are first).
+    1. informatics
+    2. wics
+    3. computer science
+    4. machine learning
+    5. university of california, irvine
+    6. donald bren school of information and computer sciences
+    7. pintos
+
+**The same page several times**
+    ISSUE: Copies of one page under different URLs filled the top 5 (ai: four copies of one readme).
+    FIX: Near-duplicate detection with simhash on 3-word shingles; at most 1 of 64 bits may differ.
+    8. ai
+    9. ios development
+
+**Words on the page, but not together**
+    ISSUE: Pages had the words far apart (ics 46: a git folder named "46" was third).
+    FIX: Word positions. Pages with the words in the query's order and spacing get up to double score.
+    10. dynamic programming
+    11. ics 46
+    12. to be or not to be
+
+**No results, or bad results for long queries**
+    ISSUE: AND returned nothing if one word was missing, and for long questions only a few unrelated
+    pages had every word.
+    FIX: Soft conjunction. Pages with at least 75% of the query's idf come first, then lower tiers, and
+    unknown words are ignored. Missing "the" or "can" costs almost nothing.
+    13. asdfqwerty machine learning
+    14. where can i find information about applying to the graduate program
+
+**Good Queries**
+    15. master of software engineering
+    16. introduction to artificial intelligence
+    17. cristina lopes
+    18. irene gassko
+    19. santa barbara
+    20. cs 121
+    21. cyber @ uci club
+    22. data structures and algorithms
+    23. in4matx
+    24. linkedin
+    25. acm
+    26. pride and prejudice
+
+EFFICIENCY
+    Memory: M2 search kept all 1,066,436 lexicon terms in memory (320 MB, more than the index). Now only
+    every 100th term is in memory: 75 MB after loading, 188 MB at most, for a 274 MB index. The indexer's
+    main process went from 1,001 MB to 223 MB by flushing partial indexes by number of postings,
+    parsing pages in batches of 200, and storing positions only for the first 20,000 words of a page.
+    Time: most queries take under 40 ms; the slowest (query 14) takes 90 to 185 ms.
+
+No rule targets a specific query or website. Each ranking change was measured on 28 test queries with
+known right answers, and each part was removed once to check that it helps on its own.
