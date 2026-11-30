@@ -63,10 +63,13 @@ class SearchEngine:
             return 0, []
 
         # add each term's contribution to one accumulator per page.
+        query_weights = {term: (1 + math.log10(query_terms.count(term))) * idf[term] for term in postings}
+        query_length = math.sqrt(sum(weight * weight for weight in query_weights.values())) or 1.0
         dots = {}
         for term, pages in postings.items():
+            query_weight = query_weights[term] / query_length
             for doc, weight in pages.items():
-                dots[doc] = dots.get(doc, 0.0) + weight * idf[term]
+                dots[doc] = dots.get(doc, 0.0) + weight * query_weight
 
         cosine = {doc: dot / self.lengths[doc] for doc, dot in dots.items()}
         best = heapq.nlargest(RESULTS_TO_SHOW, cosine.items(), key=lambda item: item[1])
