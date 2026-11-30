@@ -27,10 +27,12 @@ class SearchEngine:
                 self.sample_terms.append(line.split(b"\t", 1)[0].decode())
                 self.sample_offsets.append(offset)
             offset += len(line)
+        self.urls, self.lengths = [], []
         with open(INDEX_DIR / "docs.tsv", encoding="utf-8") as file:
-            self.urls = [line.rstrip("\n").split("\t", 1)[1] for line in file]
-        with open(INDEX_DIR / "norms.txt", encoding="utf-8") as file:
-            self.lengths = [float(line) or 1.0 for line in file]
+            for line in file:
+                url, length = line.split("\t")
+                self.urls.append(url)
+                self.lengths.append(float(length) or 1.0)
         self.postings_file = open(INDEX_DIR / "postings.txt", "rb")
 
     def find_term(self, term):
@@ -114,7 +116,7 @@ class SearchEngine:
         return len(dots), [(self.urls[doc], value) for doc, value in results.items()]
 
 def main():
-    if not (INDEX_DIR / "lexicon.tsv").exists():
+    if not (INDEX_DIR / "docs.tsv").exists(): # docs.tsv only exists once a build has fully finished
         sys.exit("No index found. Run: python indexer.py /path/to/DEV")
     print("Loading...")
     engine = SearchEngine()
